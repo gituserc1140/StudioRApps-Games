@@ -1,245 +1,336 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Stack Drop</title>
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
-html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#000;}
-canvas{display:block;margin:auto;max-width:100%;max-height:100%;}
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #10182b;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body { display: grid; place-items: center; }
+  canvas {
+    display: block;
+    width: min(100vw, 56.22vh);
+    height: min(100vh, 177.87vw);
+    width: min(100vw, 56.22dvh);
+    height: min(100dvh, 177.87vw);
+    background: #10182b;
+    touch-action: none;
+  }
 </style>
 </head>
 <body>
-<canvas id="game" width="375" height="667"></canvas>
+<canvas id="game" width="375" height="667" aria-label="Stack Drop. Tap, click, or press Space to drop the sliding block."></canvas>
 <script>
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const w = canvas.width;
-const h = canvas.height;
+(() => {
+  'use strict';
 
-// Portrait‑friendly 9:16 ratio (375×667)
-const blockW = 40;
-const blockH = 40;
-const towerX = w/2;
-const towerBaseY = h - 40; // bottom of tower area
-let towerHeight = 0; // number of blocks stacked
-let score = 0;
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const W = 375;
+  const H = 667;
+  const BLOCK_H = 28;
+  const BASE_W = 168;
+  const BASE_Y = H - 92;
+  const DROP_Y = 168;
+  const MIN_W = 8;
+  const COLORS = ['#ff6b4a', '#ffd166', '#4ecdc4', '#7aa2ff', '#f78fb3', '#9be15d'];
 
-// Game state
-let state = 'start'; // start, playing, over
-let currentBlock = null;
-let blockTimer = 0;
-let blockDuration = 2000; // ms
-let lastDropTime = 0;
-let dropDelay = 500; // ms between drops
+  let state = 'start';
+  let score = 0;
+  let best = 0;
+  let tower = [];
+  let mover = null;
+  let camera = 0;
+  let cameraTarget = 0;
+  let lastTs = 0;
+  let dropLockedUntil = 0;
+  let pointerHeld = false;
+  let flash = 0;
+  let cutFlash = null;
 
-// Input handling
-let isPressed = false;
-function shouldDrop() {
-    return isPressed && state==='playing';
-}
-function setPressed(e) {
-    if (state==='start' || state==='over') {
-        // tap anywhere to start or restart
-        if (state==='start') {
-            startGame();
-        } else if (state==='over') {
-            restartGame();
-        }
-    } else {
-        isPressed = true;
-    }
-}
-function releasePressed() {
-    isPressed = false;
-}
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
 
-// Mouse / Touch
-canvas.addEventListener('mousedown', setPressed);
-canvas.addEventListener('mouseup', releasePressed);
-canvas.addEventListener('mouseleave', releasePressed);
-canvas.addEventListener('touchstart', (e)=>{ e.preventDefault(); setPressed(e); });
-canvas.addEventListener('touchend', (e)=>{ e.preventDefault(); releasePressed(); });
-canvas.addEventListener('touchcancel', (e)=>{ e.preventDefault(); releasePressed(); });
+  function speedForScore(value) {
+    return 2.15 + Math.min(value, 18) * 0.16;
+  }
 
-// Keyboard
-document.addEventListener('keydown', (e)=>{
-    if (e.code==='Space' || e.code==='Enter') {
-        e.preventDefault();
-        setPressed(e);
-    }
-});
-document.addEventListener('keyup', (e)=>{
-    if (e.code==='Space' || e.code==='Enter') {
-        e.preventDefault();
-        releasePressed();
-    }
-});
+  function topBlock() {
+    return tower[tower.length - 1];
+  }
 
-// Game functions
-function startGame() {
-    state = 'playing';
-    towerHeight = 0;
-    score = 0;
-    spawnBlock();
-    draw();
-}
-function restartGame() {
-    state = 'playing';
-    towerHeight = 0;
-    score = 0;
-    spawnBlock();
-    draw();
-}
-function spawnBlock() {
-    // Random horizontal start offset, then oscillate
-    const angleOffset = Math.random()*Math.PI*2;
-    currentBlock = {
-        startAngle: angleOffset,
-        timer: 0,
-        active: true
+  function spawnMover() {
+    const width = topBlock().w;
+    const fromLeft = tower.length % 2 === 0;
+    mover = {
+      x: fromLeft ? 18 : W - 18 - width,
+      w: width,
+      dir: fromLeft ? 1 : -1,
+      speed: speedForScore(score),
+      color: COLORS[tower.length % COLORS.length],
     };
-}
-function dropBlock() {
-    if (!currentBlock || !currentBlock.active) return;
-    const t = currentBlock.timer;
-    const angle = currentBlock.startAngle + t*0.001; // angular speed
-    const blockX = towerX + (w/2 - blockW/2)*Math.sin(angle);
-    const overlapDist = Math.abs(blockX - towerX);
-    const overlapWidth = blockW - overlapDist*2; // because each side cut equally
-    if (overlapWidth > 0) {
-        // Successful drop – add block (truncated if needed)
-        const drawW = Math.max(0, overlapWidth);
-        const y = towerBaseY - towerHeight*blockH;
-        // store the block for rendering
-        currentBlock.placed = {x: towerX, y, w: drawW, h: blockH};
-        towerHeight++;
-        score++;
-        // prepare next block after short delay
-        setTimeout(spawnBlock, dropDelay);
-    } else {
-        // Miss – game over
-        currentBlock.active = false;
-        state = 'over';
-        // show game over screen after a moment
-        setTimeout(()=>{
-            draw(); // draws game over screen
-        }, 500);
-    }
-    // reset input flag for this block
-    isPressed = false;
-}
-function update(timestamp) {
-    if (state!=='playing') return;
-    // Update current block timer
-    if (currentBlock && currentBlock.active) {
-        currentBlock.timer = timestamp;
-        // If block has been active too long without being dropped, force drop (fail)
-        if (timestamp - currentBlock.startTime > blockDuration) {
-            // treat as missed
-            currentBlock.active = false;
-            state = 'over';
-            setTimeout(()=>{ draw(); }, 500);
-            return;
-        }
-    }
-    // Drop if input pressed
-    if (shouldDrop()) {
-        dropBlock();
-    }
-    draw();
-    requestAnimationFrame(update);
-}
+  }
 
-// Drawing
-function drawBackground() {
-    ctx.fillStyle = '#1a1a2e';
-    ctx.fillRect(0,0,w,h);
-}
-function drawStartScreen() {
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 32px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText('Stack Drop', w/2, h/3);
-    ctx.font = '16px Arial';
-    ctx.fillText('Tap or press Space/Enter to start', w/2, h/2);
-    // Credit
-    ctx.fillText('StudioRApps', w/2, h - 40);
-    ctx.font = '12px Arial';
-    ctx.fillText('StudioRApps', w/2, h - 20);
-}
-function drawGameOverScreen() {
-    ctx.fillStyle = '#ff4757';
-    ctx.font = 'bold 40px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText('Game Over', w/2, h/3);
-    ctx.fillStyle = '#fff';
-    ctx.font = '24px Arial';
-    ctx.fillText('Score: '+score, w/2, h/2);
-    ctx.font = '16px Arial';
-    ctx.fillText('Tap or press Space/Enter to restart', w/2, h*0.7);
-    ctx.fillText('StudioRApps', w/2, h - 40);
-    ctx.font = '12px Arial';
-    ctx.fillText('StudioRApps', w/2, h - 20);
-}
-function drawTower() {
-    const baseY = towerBaseY;
-    for (let i=0; i<towerHeight; i++) {
-        const y = baseY - i*blockH;
-        ctx.fillStyle = '#0f3460';
-        ctx.fillRect(towerX - blockW/2, y, blockW, blockH);
-        // highlight edges
-        ctx.strokeStyle = '#16213e';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(towerX - blockW/2, y, blockW, blockH);
+  function resetTower() {
+    tower = [{
+      x: (W - BASE_W) / 2,
+      w: BASE_W,
+      y: BASE_Y,
+      color: '#3d4f73',
+    }];
+    score = 0;
+    camera = 0;
+    cameraTarget = 0;
+    flash = 0;
+    cutFlash = null;
+    spawnMover();
+  }
+
+  function startGame() {
+    resetTower();
+    state = 'playing';
+    dropLockedUntil = performance.now() + 220;
+  }
+
+  function endGame() {
+    state = 'over';
+    if (score > best) best = score;
+    mover = null;
+    flash = 1;
+  }
+
+  function dropBlock() {
+    if (state !== 'playing' || !mover) return;
+    if (performance.now() < dropLockedUntil) return;
+
+    const top = topBlock();
+    const left = Math.max(mover.x, top.x);
+    const right = Math.min(mover.x + mover.w, top.x + top.w);
+    const overlap = right - left;
+
+    if (overlap < MIN_W) {
+      endGame();
+      return;
     }
-}
-function drawCurrentBlock() {
-    if (!currentBlock || !currentBlock.active) return;
-    const t = currentBlock.timer;
-    const angle = currentBlock.startAngle + t*0.001;
-    const blockX = towerX + (w/2 - blockW/2)*Math.sin(angle);
-    const blockY = h - blockH*2; // float above tower
-    // Draw block (full size for visual, but we will clip later)
-    ctx.fillStyle = '#e94560';
-    ctx.fillRect(blockX - blockW/2, blockY - blockH/2, blockW, blockH);
-    ctx.strokeStyle = '#fff';
+
+    const placed = {
+      x: left,
+      w: overlap,
+      y: top.y - BLOCK_H,
+      color: mover.color,
+    };
+    if (overlap < mover.w - 0.5) {
+      cutFlash = {
+        x: mover.x < top.x ? mover.x : right,
+        w: mover.w - overlap,
+        y: placed.y,
+        life: 1,
+      };
+    }
+    tower.push(placed);
+    score += 1;
+    flash = 0.45;
+
+    const visibleTop = placed.y - cameraTarget;
+    if (visibleTop < DROP_Y + 70) {
+      cameraTarget += (DROP_Y + 70) - visibleTop;
+    }
+    spawnMover();
+  }
+
+  function handlePress() {
+    if (pointerHeld) return;
+    pointerHeld = true;
+    if (state === 'start') {
+      startGame();
+      return;
+    }
+    if (state === 'over') {
+      startGame();
+      return;
+    }
+    dropBlock();
+  }
+
+  function handleRelease() {
+    pointerHeld = false;
+  }
+
+  function update(dt) {
+    camera += (cameraTarget - camera) * Math.min(1, dt * 8);
+    if (flash > 0) flash = Math.max(0, flash - dt * 2.4);
+    if (cutFlash) {
+      cutFlash.life -= dt * 2.2;
+      cutFlash.y += dt * 90;
+      if (cutFlash.life <= 0) cutFlash = null;
+    }
+    if (state !== 'playing' || !mover) return;
+
+    mover.x += mover.dir * mover.speed * dt * 60;
+    const minX = 12;
+    const maxX = W - 12 - mover.w;
+    if (mover.x <= minX) {
+      mover.x = minX;
+      mover.dir = 1;
+    } else if (mover.x >= maxX) {
+      mover.x = maxX;
+      mover.dir = -1;
+    }
+  }
+
+  function drawBlock(block, y) {
+    ctx.fillStyle = block.color;
+    ctx.fillRect(block.x, y, block.w, BLOCK_H - 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(block.x, y, block.w, 5);
+    ctx.strokeStyle = 'rgba(8,12,24,0.45)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(blockX - blockW/2, blockY - blockH/2, blockW, blockH);
-    // If block is placed (after drop), draw the truncated version on tower
-    if (currentBlock.placed) {
-        const p = currentBlock.placed;
-        ctx.fillStyle = '#ff6b6b';
-        ctx.fillRect(p.x - p.w/2, p.y, p.w, p.h);
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(p.x - p.w/2, p.y, p.w, p.h);
-    }
-}
-function drawScore() {
-    ctx.fillStyle = '#fff';
-    ctx.font = 'bold 24px Arial';
+    ctx.strokeRect(block.x + 0.5, y + 0.5, block.w - 1, BLOCK_H - 3);
+  }
+
+  function drawCredit() {
+    ctx.fillStyle = 'rgba(232, 236, 245, 0.72)';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('StudioRApps', W / 2, H - 22);
+  }
+
+  function drawHud() {
+    ctx.fillStyle = '#f4f1ea';
+    ctx.font = 'bold 28px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('Score: '+score, 20, 30);
-}
-function draw() {
-    drawBackground();
-    if (state==='start') {
-        drawStartScreen();
-    } else if (state==='over') {
-        drawGameOverScreen();
-    } else {
-        drawTower();
-        drawCurrentBlock();
-        drawScore();
+    ctx.fillText(String(score), 22, 46);
+    ctx.font = '13px sans-serif';
+    ctx.fillStyle = 'rgba(244,241,234,0.7)';
+    ctx.fillText('SCORE', 22, 64);
+    if (best > 0) {
+      ctx.textAlign = 'right';
+      ctx.fillText('BEST ' + best, W - 22, 46);
     }
-}
+  }
 
-// Initialize
-draw(); // draw start screen on first frame
-requestAnimationFrame((ts)=>{ update(ts); });
+  function drawStart() {
+    ctx.fillStyle = '#f4f1ea';
+    ctx.font = 'bold 42px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Stack Drop', W / 2, 168);
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = 'rgba(244,241,234,0.86)';
+    ctx.fillText('Tap, click, or press Space', W / 2, 214);
+    ctx.fillText('to drop the sliding block', W / 2, 238);
 
-// Ensure canvas is opaque and start screen drawn on first frame (already done)
+    const previewW = 150;
+    const previewX = (W - previewW) / 2;
+    drawBlock({ x: 96 + Math.sin(performance.now() / 420) * 54, w: previewW - 28, color: '#ffd166' }, 300);
+    drawBlock({ x: previewX + 18, w: previewW - 28, color: '#ff6b4a' }, 400);
+    drawBlock({ x: previewX, w: previewW, color: '#3d4f73' }, 430);
+  }
+
+  function drawPlay() {
+    const groundY = BASE_Y + BLOCK_H + 10 - camera;
+    ctx.fillStyle = '#1a2744';
+    ctx.fillRect(0, groundY, W, H - groundY);
+
+    for (let i = 0; i < tower.length; i += 1) {
+      const block = tower[i];
+      const y = block.y - camera;
+      if (y > -BLOCK_H && y < H) drawBlock(block, y);
+    }
+
+    if (mover) {
+      const y = DROP_Y;
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(12, y + BLOCK_H + 8, W - 24, 2);
+      drawBlock(mover, y);
+    }
+
+    if (cutFlash) {
+      ctx.globalAlpha = Math.max(0, cutFlash.life);
+      ctx.fillStyle = '#ff8a70';
+      ctx.fillRect(cutFlash.x, cutFlash.y - camera, cutFlash.w, BLOCK_H - 2);
+      ctx.globalAlpha = 1;
+    }
+
+    if (flash > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,' + (flash * 0.12) + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    drawHud();
+  }
+
+  function drawOver() {
+    drawPlay();
+    ctx.fillStyle = 'rgba(8, 12, 24, 0.62)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ff6b4a';
+    ctx.font = 'bold 40px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Game Over', W / 2, 250);
+    ctx.fillStyle = '#f4f1ea';
+    ctx.font = '22px sans-serif';
+    ctx.fillText('Score ' + score, W / 2, 300);
+    const blink = 0.55 + Math.sin(performance.now() / 280) * 0.45;
+    ctx.globalAlpha = blink;
+    ctx.font = '16px sans-serif';
+    ctx.fillText('Tap or press Space to restart', W / 2, 360);
+    ctx.globalAlpha = 1;
+  }
+
+  function draw() {
+    ctx.fillStyle = '#10182b';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#16233d';
+    ctx.fillRect(0, 0, W, 86);
+
+    if (state === 'start') drawStart();
+    else if (state === 'over') drawOver();
+    else drawPlay();
+
+    drawCredit();
+  }
+
+  function loop(ts) {
+    const dt = lastTs ? Math.min(0.033, (ts - lastTs) / 1000) : 0.016;
+    lastTs = ts;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  canvas.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    handlePress();
+  });
+  window.addEventListener('pointerup', handleRelease);
+  window.addEventListener('pointercancel', handleRelease);
+  window.addEventListener('keydown', (event) => {
+    if (event.code === 'Space' || event.code === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) handlePress();
+    }
+  });
+  window.addEventListener('keyup', (event) => {
+    if (event.code === 'Space' || event.code === 'Enter') {
+      event.preventDefault();
+      handleRelease();
+    }
+  });
+
+  resetTower();
+  draw();
+  requestAnimationFrame(loop);
+})();
 </script>
 </body>
 </html>

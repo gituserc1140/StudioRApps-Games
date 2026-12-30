@@ -1,2 +1,1 @@
-# StudioRApps-Games
-Quick-play browser games by StudioRApps
+StudioRApps: quick-play browser games. Play at https://gituserc1140.github.io/StudioRApps-Games/

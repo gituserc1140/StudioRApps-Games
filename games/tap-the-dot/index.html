@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Tap the Dot — StudioRApps</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #07060d;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    touch-action: manipulation;
+  }
+  .stage {
+    position: relative;
+    height: 100%;
+    max-height: 100vh;
+    max-height: 100dvh;
+    aspect-ratio: 9 / 16;
+    max-width: 100vw;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 60px rgba(0, 229, 255, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: #0b0a16;
+    cursor: crosshair;
+  }
+  .sr-badge {
+    position: fixed;
+    bottom: 8px;
+    right: 12px;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: rgba(255, 255, 255, 0.35);
+    pointer-events: none;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <canvas id="gameCanvas" width="450" height="800" aria-label="Tap the Dot game"></canvas>
+</div>
+<div class="sr-badge">StudioRApps</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+
+  // Logical portrait 9:16 dimensions
+  const W = 450;
+  const H = 800;
+
+  // High-DPI crispness
+  function resizeCanvas() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resizeCanvas();
+  window.addEventListener("resize", resizeCanvas);
+
+  // Storage helper
+  const BEST_KEY = "studiorapps_tap_the_dot_best";
+  function loadBest() {
+    try {
+      const v = parseInt(localStorage.getItem(BEST_KEY), 10);
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+  function saveBest(val) {
+    try {
+      localStorage.setItem(BEST_KEY, String(val));
+    } catch (_) {}
+  }
+
+  // Synthesized sound engine (Web Audio API)
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        try {
+          audioCtx = new AC();
+        } catch (_) {}
+      }
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playHitSound(score) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const baseFreq = 380 + Math.min(score, 30) * 18;
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.65, now + 0.09);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  function playStartSound() {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    [440, 554.37, 659.25].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.055);
+      gain.gain.setValueAtTime(0.001, now + i * 0.055);
+      gain.gain.linearRampToValueAtTime(0.12, now + i * 0.055 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.2);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + i * 0.055);
+      osc.stop(now + i * 0.055 + 0.22);
+    });
+  }
+
+  function playMissTapSound() {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(90, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.12, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  function playGameOverSound() {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    [320, 260, 190].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(freq, now + i * 0.09);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.78, now + i * 0.09 + 0.22);
+      gain.gain.setValueAtTime(0.001, now + i * 0.09);
+      gain.gain.linearRampToValueAtTime(0.08, now + i * 0.09 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.25);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + i * 0.09);
+      osc.stop(now + i * 0.09 + 0.26);
+    });
+  }
+
+  // Color palette progression for dots
+  const PALETTE = [
+    { core: "#ffffff", main: "#00e5ff", glow: "rgba(0,229,255," },
+    { core: "#ffffff", main: "#2bffa8", glow: "rgba(43,255,168," },
+    { core: "#ffffff", main: "#aaff00", glow: "rgba(170,255,0," },
+    { core: "#ffffff", main: "#ffca28", glow: "rgba(255,202,40," },
+    { core: "#ffffff", main: "#ff6e40", glow: "rgba(255,110,64," },
+    { core: "#ffffff", main: "#ff2d87", glow: "rgba(255,45,135," },
+    { core: "#ffffff", main: "#b388ff", glow: "rgba(179,136,255," }
+  ];
+
+  // Background ambient particles
+  const bgDots = [];
+  for (let i = 0; i < 36; i++) {
+    bgDots.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: 0.9 + Math.random() * 1.9,
+      vy: 10 + Math.random() * 20,
+      alpha: 0.06 + Math.random() * 0.16,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  // Game state
+  const STATE = { START: 0, PLAYING: 1, GAMEOVER: 2 };
+  let state = STATE.START;
+  let score = 0;
+  let best = loadBest();
+  let newBest = false;
+  let elapsed = 0;
+  let lastTs = 0;
+  let shake = 0;
+  let flashAlpha = 0;
+  let flashColor = "#ff2d55";
+  let lastReactionMs = 0;
+  let fastestMs = Infinity;
+  let gameOverLockUntil = 0;
+
+  // Current target dot
+  const dot = {
+    x: W / 2,
+    y: H / 2,
+    radius: 56,
+    maxLife: 1.9,
+    life: 1.9,
+    spawnScale: 0,
+    spawnedAt: 0,
+    color: PALETTE[0],
+    hitFlash: 0
+  };
+
+  // Visual effects
+  const bursts = [];
+  const sparks = [];
+  const popups = [];
+  const missRipples = [];
+
+  // Difficulty curve: smooth shrinking & speeding up
+  function getRadiusForScore(s) {
+    // Starts at 56px, shrinks smoothly toward 17px minimum
+    return Math.max(17, 56 * Math.pow(0.955, s));
+  }
+
+  function getLifetimeForScore(s) {
+    // Starts at 1.90s, tightens smoothly toward 0.48s minimum
+    return Math.max(0.48, 1.90 * Math.pow(0.952, s));
+  }
+
+  function spawnDot() {
+    const r = getRadiusForScore(score);
+    const maxLife = getLifetimeForScore(score);
+    const padX = Math.max(r + 22, 46);
+    const padTop = Math.max(r + 128, 148);
+    const padBottom = Math.max(r + 84, 104);
+
+    let nx = W / 2;
+    let ny = H / 2;
+    let tries = 0;
+    const minJump = Math.min(130, 60 + r);
+
+    do {
+      nx = padX + Math.random() * (W - padX * 2);
+      ny = padTop + Math.random() * (H - padTop - padBottom);
+      tries++;
+    } while (
+      tries < 18 &&
+      score > 0 &&
+      Math.hypot(nx - dot.x, ny - dot.y) < minJump
+    );
+
+    dot.x = nx;
+    dot.y = ny;
+    dot.radius = r;
+    dot.maxLife = maxLife;
+    dot.life = maxLife;
+    dot.spawnScale = 0.05;
+    dot.spawnedAt = performance.now();
+    dot.color = PALETTE[score % PALETTE.length];
+  }
+
+  function startGame() {
+    ensureAudio();
+    playStartSound();
+    state = STATE.PLAYING;
+    score = 0;
+    newBest = false;
+    fastestMs = Infinity;
+    lastReactionMs = 0;
+    shake = 0;
+    flashAlpha = 0;
+    bursts.length = 0;
+    sparks.length = 0;
+    popups.length = 0;
+    missRipples.length = 0;
+    spawnDot();
+  }
+
+  function triggerGameOver() {
+    if (state !== STATE.PLAYING) return;
+    state = STATE.GAMEOVER;
+    gameOverLockUntil = performance.now() + 360;
+    playGameOverSound();
+    shake = 14;
+    flashAlpha = 0.34;
+    flashColor = "#ff2d55";
+
+    if (score > best) {
+      best = score;
+      newBest = true;
+      saveBest(best);
+    }
+
+    // Burst where the dot vanished
+    bursts.push({
+      x: dot.x,
+      y: dot.y,
+      r: dot.radius * 0.6,
+      maxR: dot.radius * 2.5,
+      alpha: 0.9,
+      color: "#ff2d55",
+      width: 4
+    });
+  }
+
+  function emitHitFX(x, y, r, colorObj, reactionMs) {
+    bursts.push({
+      x,
+      y,
+      r: r * 0.7,
+      maxR: r * 2.8 + 26,
+      alpha: 0.95,
+      color: colorObj.main,
+      width: 4.5
+    });
+    bursts.push({
+      x,
+      y,
+      r: r * 0.35,
+      maxR: r * 1.9 + 14,
+      alpha: 0.75,
+      color: "#ffffff",
+      width: 2.5
+    });
+
+    const count = 14;
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.3;
+      const spd = 110 + Math.random() * 210;
+      sparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 2.2 + Math.random() * 3.4,
+        life: 0.42 + Math.random() * 0.25,
+        maxLife: 0.67,
+        color: i % 3 === 0 ? "#ffffff" : colorObj.main
+      });
+    }
+
+    let label = "+1";
+    let sub = "";
+    if (reactionMs > 0 && reactionMs < 320) {
+      sub = "BLAZING!";
+    } else if (reactionMs > 0 && reactionMs < 500) {
+      sub = "FAST!";
+    }
+
+    popups.push({
+      x,
+      y: Math.max(100, y - r * 0.8),
+      text: label,
+      sub,
+      color: colorObj.main,
+      life: 0.72,
+      maxLife: 0.72
+    });
+  }
+
+  function handleHit() {
+    const reactionMs = Math.max(1, Math.round(performance.now() - dot.spawnedAt));
+    lastReactionMs = reactionMs;
+    if (reactionMs < fastestMs) fastestMs = reactionMs;
+
+    score += 1;
+    if (score > best) {
+      newBest = true;
+    }
+
+    playHitSound(score);
+    emitHitFX(dot.x, dot.y, dot.radius, dot.color, reactionMs);
+    shake = Math.min(8, 2.5 + score * 0.14);
+    flashAlpha = 0.08;
+    flashColor = dot.color.main;
+
+    spawnDot();
+  }
+
+  function handleMissTap(x, y) {
+    playMissTapSound();
+    // Slight time penalty to discourage blind spamming
+    dot.life = Math.max(0.05, dot.life - 0.12);
+    shake = Math.max(shake, 4.5);
+    missRipples.push({
+      x,
+      y,
+      r: 8,
+      maxR: 38,
+      alpha: 0.7
+    });
+  }
+
+  // Convert client pointer coords to logical 450x800 coords
+  function getCanvasCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = ((clientX - rect.left) / rect.width) * W;
+    const y = ((clientY - rect.top) / rect.height) * H;
+    return { x, y };
+  }
+
+  function onPointerDown(clientX, clientY) {
+    ensureAudio();
+    const { x, y } = getCanvasCoords(clientX, clientY);
+
+    if (state === STATE.START) {
+      startGame();
+      return;
+    }
+
+    if (state === STATE.GAMEOVER) {
+      if (performance.now() >= gameOverLockUntil) {
+        startGame();
+      }
+      return;
+    }
+
+    // Playing: generous touch hit forgiveness (+10px padding)
+    const dist = Math.hypot(x - dot.x, y - dot.y);
+    const hitPadding = Math.min(14, 7 + (36 - Math.min(dot.radius, 36)) * 0.25);
+    if (dist <= dot.radius + hitPadding) {
+      handleHit();
+    } else {
+      handleMissTap(x, y);
+    }
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    onPointerDown(e.clientX, e.clientY);
+  }, { passive: false });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space" || e.code === "Enter") {
+      e.preventDefault();
+      ensureAudio();
+      if (state === STATE.START) {
+        startGame();
+      } else if (state === STATE.GAMEOVER && performance.now() >= gameOverLockUntil) {
+        startGame();
+      }
+    }
+  });
+
+  // Update simulation
+  function update(dt) {
+    elapsed += dt;
+
+    // Background drifting particles
+    for (let i = 0; i < bgDots.length; i++) {
+      const p = bgDots[i];
+      p.y += p.vy * dt;
+      if (p.y > H + 10) {
+        p.y = -10;
+        p.x = Math.random() * W;
+      }
+    }
+
+    // Shake & flash decay
+    if (shake > 0) {
+      shake = Math.max(0, shake - dt * 36);
+    }
+    if (flashAlpha > 0) {
+      flashAlpha = Math.max(0, flashAlpha - dt * 1.4);
+    }
+
+    // Dot update
+    if (state === STATE.PLAYING) {
+      dot.spawnScale = Math.min(1, dot.spawnScale + dt * 9.5);
+      dot.life -= dt;
+      if (dot.life <= 0) {
+        dot.life = 0;
+        triggerGameOver();
+      }
+    }
+
+    // Effects update
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i];
+      b.r += (b.maxR - b.r) * Math.min(1, dt * 10);
+      b.alpha -= dt * 2.1;
+      if (b.alpha <= 0.02) bursts.splice(i, 1);
+    }
+
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vx *= Math.pow(0.08, dt);
+      s.vy *= Math.pow(0.08, dt);
+      s.life -= dt;
+      if (s.life <= 0) sparks.splice(i, 1);
+    }
+
+    for (let i = popups.length - 1; i >= 0; i--) {
+      const pop = popups[i];
+      pop.y -= 52 * dt;
+      pop.life -= dt;
+      if (pop.life <= 0) popups.splice(i, 1);
+    }
+
+    for (let i = missRipples.length - 1; i >= 0; i--) {
+      const mr = missRipples[i];
+      mr.r += (mr.maxR - mr.r) * Math.min(1, dt * 14);
+      mr.alpha -= dt * 2.8;
+      if (mr.alpha <= 0.02) missRipples.splice(i, 1);
+    }
+  }
+
+  // Drawing helpers
+  function drawBackground() {
+    // Rich dark midnight radial gradient (opaque!)
+    const grad = ctx.createRadialGradient(W * 0.5, H * 0.42, 40, W * 0.5, H * 0.5, H * 0.78);
+    grad.addColorStop(0, "#17142b");
+    grad.addColorStop(0.55, "#0d0b1a");
+    grad.addColorStop(1, "#06050c");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle arcade grid lines
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.028)";
+    ctx.lineWidth = 1;
+    const step = 45;
+    ctx.beginPath();
+    for (let x = step; x < W; x += step) {
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, H);
+    }
+    for (let y = step; y < H; y += step) {
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+    }
+    ctx.stroke();
+
+    // Floating dust stars
+    for (let i = 0; i < bgDots.length; i++) {
+      const p = bgDots[i];
+      const twinkle = 0.65 + 0.35 * Math.sin(elapsed * 2.1 + p.phase);
+      ctx.fillStyle = `rgba(180, 210, 255, ${(p.alpha * twinkle).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawRoundedRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawStudioWatermark() {
+    ctx.save();
+    ctx.font = "600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.38)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("StudioRApps", W / 2, H - 24);
+    ctx.restore();
+  }
+
+  function drawGlowingDot(x, y, r, colorObj, lifeRatio, showTimer) {
+    // Smooth ease-out pop-in
+    const scale = showTimer ? (1 + (1 - dot.spawnScale) * 0.25) * dot.spawnScale : 1;
+    const drawR = Math.max(1, r * scale);
+
+    ctx.save();
+
+    // Outer ambient glow
+    const glowGrad = ctx.createRadialGradient(x, y, drawR * 0.2, x, y, drawR * 2.2);
+    glowGrad.addColorStop(0, colorObj.glow + "0.52)");
+    glowGrad.addColorStop(0.5, colorObj.glow + "0.14)");
+    glowGrad.addColorStop(1, colorObj.glow + "0)");
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.arc(x, y, drawR * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Radial countdown timer ring around the dot
+    if (showTimer) {
+      const ringR = drawR + 9;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.beginPath();
+      ctx.arc(x, y, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const urgent = lifeRatio < 0.32;
+      const ringColor = urgent ? "#ff3b5c" : colorObj.main;
+      ctx.strokeStyle = ringColor;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      const startAngle = -Math.PI / 2;
+      const endAngle = startAngle + Math.PI * 2 * Math.max(0, lifeRatio);
+      ctx.arc(x, y, ringR, startAngle, endAngle, false);
+      ctx.stroke();
+    }
+
+    // Main bright dot body
+    const bodyGrad = ctx.createRadialGradient(
+      x - drawR * 0.28,
+      y - drawR * 0.28,
+      drawR * 0.08,
+      x,
+      y,
+      drawR
+    );
+    bodyGrad.addColorStop(0, "#ffffff");
+    bodyGrad.addColorStop(0.45, colorObj.main);
+    bodyGrad.addColorStop(1, colorObj.glow + "0.9)");
+
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.arc(x, y, drawR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp specular highlight
+    ctx.fillStyle = "rgba(255, 255, 255, 0.58)";
+    ctx.beginPath();
+    ctx.ellipse(
+      x - drawR * 0.28,
+      y - drawR * 0.3,
+      drawR * 0.28,
+      drawR * 0.16,
+      -0.6,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawEffects() {
+    // Miss ripples
+    for (let i = 0; i < missRipples.length; i++) {
+      const mr = missRipples[i];
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 70, 95, ${mr.alpha.toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(mr.x, mr.y, mr.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Hit bursts
+    for (let i = 0; i < bursts.length; i++) {
+      const b = bursts[i];
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, b.alpha);
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = b.width;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Sparks
+    for (let i = 0; i < sparks.length; i++) {
+      const s = sparks[i];
+      const a = Math.max(0, s.life / s.maxLife);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r * (0.4 + 0.6 * a), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Floating score popups
+    for (let i = 0; i < popups.length; i++) {
+      const pop = popups[i];
+      const a = Math.min(1, (pop.life / pop.maxLife) * 1.6);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "800 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(pop.text, pop.x, pop.y);
+      if (pop.sub) {
+        ctx.font = "700 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.sub, pop.x, pop.y + 19);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawHUD() {
+    ctx.save();
+
+    // Top bar pills
+    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+    drawRoundedRect(20, 22, 118, 46, 14);
+    ctx.fill();
+
+    drawRoundedRect(W - 138, 22, 118, 46, 14);
+    ctx.fill();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.font = "700 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.48)";
+    ctx.fillText("BEST", 34, 30);
+
+    ctx.font = "800 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#ffca28";
+    ctx.fillText(String(Math.max(best, score)), 34, 42);
+
+    ctx.textAlign = "right";
+    ctx.font = "700 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.48)";
+    ctx.fillText("SPEED", W - 34, 30);
+
+    const speedTxt = lastReactionMs > 0 ? `${lastReactionMs}ms` : `${dot.maxLife.toFixed(1)}s`;
+    ctx.font = "800 18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = dot.color.main;
+    ctx.fillText(speedTxt, W - 34, 43);
+
+    // Big centered score
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "900 54px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(String(score), W / 2, 64);
+
+    // Slim horizontal life bar at very top
+    const lifeRatio = Math.max(0, dot.life / dot.maxLife);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.fillRect(0, 0, W, 6);
+    ctx.fillStyle = lifeRatio < 0.32 ? "#ff3b5c" : dot.color.main;
+    ctx.fillRect(0, 0, W * lifeRatio, 6);
+
+    ctx.restore();
+  }
+
+  function drawStartScreen() {
+    const pulse = 1 + Math.sin(elapsed * 3.4) * 0.07;
+
+    // Showcase glowing dot in center
+    drawGlowingDot(W / 2, H * 0.43, 52 * pulse, PALETTE[0], 1, false);
+
+    // Subtle concentric pulse ring
+    const ringPhase = (elapsed * 0.7) % 1;
+    ctx.save();
+    ctx.strokeStyle = `rgba(0, 229, 255, ${(1 - ringPhase) * 0.35})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(W / 2, H * 0.43, 58 + ringPhase * 62, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Title
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.font = "900 46px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("TAP THE DOT", W / 2, 165);
+
+    ctx.font = "500 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.fillText("Hit it before it vanishes.", W / 2, 210);
+    ctx.fillText("Each hit makes it smaller & faster.", W / 2, 234);
+
+    // Best score badge if > 0
+    if (best > 0) {
+      ctx.fillStyle = "rgba(255, 202, 40, 0.14)";
+      drawRoundedRect(W / 2 - 74, 266, 148, 34, 17);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 202, 40, 0.42)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.font = "700 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+      ctx.fillStyle = "#ffca28";
+      ctx.fillText(`BEST SCORE: ${best}`, W / 2, 283);
+    }
+
+    // Play CTA button
+    const btnY = 555;
+    const btnPulse = 0.96 + Math.sin(elapsed * 4.5) * 0.04;
+    ctx.save();
+    ctx.translate(W / 2, btnY);
+    ctx.scale(btnPulse, btnPulse);
+
+    const btnGrad = ctx.createLinearGradient(-115, 0, 115, 0);
+    btnGrad.addColorStop(0, "#00e5ff");
+    btnGrad.addColorStop(1, "#2bffa8");
+    ctx.fillStyle = btnGrad;
+    drawRoundedRect(-116, -32, 232, 64, 32);
+    ctx.fill();
+
+    ctx.font = "900 22px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#08101c";
+    ctx.fillText("TAP TO START", 0, 1);
+    ctx.restore();
+
+    ctx.font = "500 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
+    ctx.fillText("Tap, click, or press Space / Enter", W / 2, 628);
+
+    ctx.restore();
+    drawStudioWatermark();
+  }
+
+  function drawGameOverScreen() {
+    // Dim overlay over final frame
+    ctx.fillStyle = "rgba(6, 5, 14, 0.72)";
+    ctx.fillRect(0, 0, W, H);
+
+    // Card
+    ctx.save();
+    ctx.fillStyle = "rgba(22, 20, 42, 0.94)";
+    drawRoundedRect(38, 178, W - 76, 426, 26);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.font = "800 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#ff4769";
+    ctx.fillText("DOT VANISHED", W / 2, 224);
+
+    ctx.font = "900 40px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("GAME OVER", W / 2, 266);
+
+    // Score readout
+    ctx.font = "600 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+    ctx.fillText("SCORE", W / 2, 326);
+
+    ctx.font = "900 72px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#00e5ff";
+    ctx.fillText(String(score), W / 2, 382);
+
+    // Stats row
+    const statY = 452;
+    ctx.font = "700 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+    ctx.fillText(newBest ? "NEW BEST!" : "BEST", W * 0.33, statY - 12);
+    ctx.fillText("FASTEST HIT", W * 0.67, statY - 12);
+
+    ctx.font = "800 22px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#ffca28";
+    ctx.fillText(String(best), W * 0.33, statY + 14);
+    ctx.fillStyle = "#2bffa8";
+    ctx.fillText(Number.isFinite(fastestMs) ? `${fastestMs}ms` : "—", W * 0.67, statY + 14);
+
+    // Restart button
+    const btnGrad = ctx.createLinearGradient(W / 2 - 115, 0, W / 2 + 115, 0);
+    btnGrad.addColorStop(0, "#00e5ff");
+    btnGrad.addColorStop(1, "#2bffa8");
+    ctx.fillStyle = btnGrad;
+    drawRoundedRect(W / 2 - 116, 514, 232, 60, 30);
+    ctx.fill();
+
+    ctx.font = "900 20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "#08101c";
+    ctx.fillText("PLAY AGAIN", W / 2, 545);
+
+    ctx.font = "500 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+    ctx.fillText("Tap anywhere or press Space / Enter", W / 2, 646);
+
+    ctx.restore();
+    drawStudioWatermark();
+  }
+
+  function render() {
+    ctx.save();
+
+    if (shake > 0.2) {
+      const sx = (Math.random() - 0.5) * shake * 1.4;
+      const sy = (Math.random() - 0.5) * shake * 1.4;
+      ctx.translate(sx, sy);
+    }
+
+    drawBackground();
+
+    if (state === STATE.START) {
+      drawStartScreen();
+    } else if (state === STATE.PLAYING) {
+      drawEffects();
+      drawGlowingDot(dot.x, dot.y, dot.radius, dot.color, dot.life / dot.maxLife, true);
+      drawHUD();
+      drawStudioWatermark();
+    } else if (state === STATE.GAMEOVER) {
+      drawEffects();
+      drawHUD();
+      drawGameOverScreen();
+    }
+
+    // Screen flash
+    if (flashAlpha > 0.005) {
+      ctx.fillStyle = flashColor;
+      ctx.globalAlpha = flashAlpha;
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+
+  // Main animation loop
+  function loop(ts) {
+    if (!lastTs) lastTs = ts;
+    const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+    lastTs = ts;
+
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // Draw immediately on first frame via rAF
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

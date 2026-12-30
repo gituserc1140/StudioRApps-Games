@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lane Hopper</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  body { display: grid; place-items: center; background: #080b19; }
+  canvas {
+    display: block;
+    width: min(100vw, 56.25vh);
+    height: min(100vh, 177.7778vw);
+    width: min(100vw, 56.25dvh);
+    height: min(100dvh, 177.7778vw);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas:focus-visible { outline: 2px solid #70ffe1; outline-offset: -3px; }
+</style>
+</head>
+<body>
+<canvas id="game" width="432" height="768" tabindex="0" aria-label="Lane Hopper. Press Space or Enter to start or restart. Use the left and right arrow keys, swipe, or tap either side to dodge falling blocks.">Lane Hopper requires a browser with HTML canvas support.</canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const W = 432, H = 768;
+  const roadTop = 136, roadBottom = 703, roadLeft = 54, roadWidth = 324;
+  const playerY = 624, blockHeight = 44;
+  const centers = [108, 216, 324];
+  const mint = '#70ffe1', ink = '#091326';
+  let scene = 'start', lane = 1, playerX = centers[1], elapsed = 0;
+  let score = 0, best = 0, newBest = false, time = 0, previous = 0;
+  let nextRow = 0, lastWall = -1, flash = 0, endedAt = 0, pointer = null;
+  let rows = [], trail = [];
+  try { best = Math.max(0, Number(localStorage.getItem('lane-hopper-best')) || 0); } catch {}
+
+  const sky = ctx.createLinearGradient(0, 0, W, H);
+  sky.addColorStop(0, '#0c142a');
+  sky.addColorStop(0.48, '#1a1940');
+  sky.addColorStop(1, '#0b1025');
+
+  function box(x, y, w, h, r, fill, stroke) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+  }
+
+  function text(value, x, y, size, color, weight = 700, align = 'center') {
+    ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(value, x, y);
+  }
+
+  function points(value) {
+    return String(value).padStart(4, '0');
+  }
+
+  function arrow(x, y, direction, color) {
+    ctx.beginPath();
+    ctx.moveTo(x - direction * 5, y - 7);
+    ctx.lineTo(x + direction * 3, y);
+    ctx.lineTo(x - direction * 5, y + 7);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  function drawBlock(x, y) {
+    box(x - 39, y - 18, 78, 44, 10, '#501d4b');
+    box(x - 39, y - 22, 78, 40, 10, '#ff6d92');
+    box(x - 35, y - 18, 70, 32, 7, '#e94e7b', '#ff9cb3');
+    ctx.strokeStyle = '#7b254f';
+    ctx.lineWidth = 3;
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(x + i * 13 - 4, y + 5);
+      ctx.lineTo(x + i * 13 + 3, y - 6);
+      ctx.stroke();
+    }
+  }
+
+  function drawPlayer(x, y) {
+    ctx.save();
+    ctx.shadowColor = mint;
+    ctx.shadowBlur = 18;
+    box(x - 18, y - 19, 36, 38, 11, mint);
+    ctx.restore();
+    box(x - 12, y - 12, 24, 18, 6, '#173c52');
+    box(x - 7, y - 6, 4, 5, 2, '#f2fff9');
+    box(x + 3, y - 6, 4, 5, 2, '#f2fff9');
+    box(x - 8, y + 11, 16, 3, 1.5, '#269a94');
+  }
+
+  function start() {
+    scene = 'play';
+    lane = 1;
+    playerX = centers[lane];
+    elapsed = score = flash = 0;
+    rows = [];
+    trail = [];
+    nextRow = 0.45;
+    lastWall = -1;
+    newBest = false;
+  }
+
+  function hop(direction) {
+    if (scene !== 'play') return;
+    const target = Math.max(0, Math.min(2, lane + direction));
+    if (target === lane) return;
+    trail.push({ x: playerX, life: 0.20 });
+    lane = target;
+  }
+
+  function end() {
+    scene = 'over';
+    endedAt = time;
+    flash = 1;
+    if (score > best) {
+      best = score;
+      newBest = true;
+      try { localStorage.setItem('lane-hopper-best', String(best)); } catch {}
+    }
+  }
+
+  function spawn() {
+    const double = elapsed > 6 && Math.random() < Math.min(0.68, 0.23 + elapsed * 0.006);
+    let open = Math.floor(Math.random() * 3);
+    // Consecutive two-block rows never force a jump across both lanes.
+    if (lastWall !== -1 && Math.abs(open - lastWall) === 2) open = 1;
+    rows.push({
+      y: roadTop - blockHeight / 2,
+      lanes: double ? [0, 1, 2].filter(i => i !== open) : [open]
+    });
+    lastWall = double ? open : -1;
+  }
+
+  function update(dt) {
+    flash = Math.max(0, flash - dt * 3.5);
+    if (scene !== 'play') return;
+    elapsed += dt;
+    score = Math.floor(elapsed * 10);
+    const speed = 270 + 275 * (1 - Math.exp(-elapsed / 36));
+    if (elapsed >= nextRow) {
+      spawn();
+      nextRow = elapsed + Math.max(0.49, 1.04 - elapsed * 0.006);
+    }
+    playerX += (centers[lane] - playerX) * (1 - Math.exp(-dt * 23));
+    trail = trail.filter(p => (p.life -= dt) > 0);
+    for (const row of rows) {
+      row.y += speed * dt;
+      if (row.y > playerY - 35 && row.y < playerY + 39 &&
+          row.lanes.some(i => Math.abs(centers[i] - playerX) < 52)) {
+        end();
+        break;
+      }
+    }
+    rows = rows.filter(row => row.y - blockHeight / 2 < roadBottom);
+  }
+
+  function drawRoad() {
+    box(roadLeft, roadTop, roadWidth, roadBottom - roadTop, 20, '#0a1127', '#39456b');
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(roadLeft + 1, roadTop + 1, roadWidth - 2, roadBottom - roadTop - 2, 19);
+    ctx.clip();
+    ctx.fillStyle = '#131e38';
+    ctx.fillRect(162, roadTop, 108, roadBottom - roadTop);
+    if (scene !== 'start') {
+      ctx.fillStyle = 'rgba(112,255,225,.045)';
+      ctx.fillRect(roadLeft + lane * 108, roadTop, 108, roadBottom - roadTop);
+    }
+    const offset = (scene === 'start' ? time * 58 : elapsed * 210) % 58;
+    for (const x of [162, 270]) {
+      for (let y = roadTop - 58 + offset; y < roadBottom; y += 58) {
+        box(x - 1, y, 2, 23, 1, '#384568');
+      }
+    }
+    if (scene === 'start') {
+      drawBlock(108, 194 + Math.sin(time * 2) * 8);
+      drawBlock(324, 538 + Math.sin(time * 2 + 1) * 8);
+      drawPlayer(216, playerY + Math.sin(time * 3) * 5);
+    } else {
+      for (const row of rows) for (const i of row.lanes) drawBlock(centers[i], row.y);
+      for (const p of trail) {
+        ctx.globalAlpha = (p.life / 0.20) * 0.26;
+        box(p.x - 17, playerY - 18, 34, 36, 10, mint);
+      }
+      ctx.globalAlpha = 1;
+      drawPlayer(playerX, playerY);
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+    for (let i = 0; i < 47; i++) {
+      ctx.fillStyle = i % 4 ? '#293653' : '#526484';
+      ctx.fillRect((53 * i + 17) % W, (97 * i + 23) % H, 2, 2);
+    }
+    text('LANE HOPPER', 216, 29, 13, mint, 850);
+    box(54, 49, 155, 70, 14, '#0c152b', '#334362');
+    box(223, 49, 155, 70, 14, '#0c152b', '#334362');
+    text('SCORE', 131.5, 67, 11, '#a8b8d5', 800);
+    text('BEST', 300.5, 67, 11, '#a8b8d5', 800);
+    text(points(score), 131.5, 94, 27, '#f3f8ff', 850);
+    text(points(best), 300.5, 94, 27, mint, 850);
+    drawRoad();
+
+    if (scene === 'play') {
+      arrow(75, 731, -1, mint);
+      arrow(357, 731, 1, mint);
+      text('SWIPE / TAP SIDES / ARROW KEYS', 216, 731, 11, '#bccae5', 750);
+    } else {
+      text('StudioRApps', 216, 731, 13, '#bccae5', 750);
+    }
+
+    if (scene === 'start' || scene === 'over') {
+      const intro = scene === 'start';
+      box(39, 248, 354, 274, 24, '#101930', '#46577f');
+      text(intro ? 'THREE-LANE SURVIVAL' : newBest ? 'NEW PERSONAL BEST' : 'RUN COMPLETE',
+           216, 280, 12, mint, 850);
+      text(intro ? 'Lane Hopper' : 'Game Over', 216, 330, 43, '#f5f8ff', 900);
+      text(intro ? 'Hop sideways. Dodge the blocks.' : `Score ${score}  ·  ${ (score / 10).toFixed(1) } seconds`,
+           216, 377, 17, '#d2ddf4', 600);
+      text(intro ? 'Swipe, tap either side, or use ← →' : `Best score: ${best}`,
+           216, 405, 14, '#a9bbdb', 600);
+      box(87, 438, 258, 55, 15, mint);
+      text(intro ? 'TAP TO START' : 'TAP TO RESTART', 216, 465, 17, ink, 900);
+      text('Space / Enter', 216, 559, 13, '#c6d1e8', 700);
+    }
+
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(255,78,122,${flash * 0.20})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  function frame(stamp) {
+    const dt = previous ? Math.min(0.04, (stamp - previous) / 1000) : 0;
+    previous = stamp;
+    time += dt;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function activate() {
+    if (scene === 'start' || (scene === 'over' && time - endedAt > 0.32)) start();
+  }
+
+  window.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight', ' ', 'Enter'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (e.key === ' ' || e.key === 'Enter') activate();
+    else hop(e.key === 'ArrowLeft' ? -1 : 1);
+  });
+
+  canvas.addEventListener('pointerdown', e => {
+    if (pointer || e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointer = { id: e.pointerId, x: e.clientX, consumed: scene !== 'play' };
+    if (pointer.consumed) activate();
+  });
+
+  function handleSwipe(e) {
+    if (!pointer || pointer.id !== e.pointerId || pointer.consumed) return;
+    const dx = e.clientX - pointer.x;
+    if (Math.abs(dx) >= 20) {
+      pointer.consumed = true;
+      hop(Math.sign(dx));
+    }
+  }
+
+  canvas.addEventListener('pointermove', handleSwipe);
+  canvas.addEventListener('pointerup', e => {
+    if (!pointer || pointer.id !== e.pointerId) return;
+    handleSwipe(e);
+    if (!pointer.consumed && scene === 'play') {
+      const rect = canvas.getBoundingClientRect();
+      hop(e.clientX < rect.left + rect.width / 2 ? -1 : 1);
+    }
+    pointer = null;
+  });
+
+  for (const event of ['pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(event, e => {
+      if (pointer && pointer.id === e.pointerId) pointer = null;
+    });
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

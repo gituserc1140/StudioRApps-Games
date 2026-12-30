@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Stack Drop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#000;}
+canvas{display:block;margin:auto;max-width:100%;max-height:100%;}
+</style>
+</head>
+<body>
+<canvas id="game" width="375" height="667"></canvas>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const w = canvas.width;
+const h = canvas.height;
+
+// Portrait‑friendly 9:16 ratio (375×667)
+const blockW = 40;
+const blockH = 40;
+const towerX = w/2;
+const towerBaseY = h - 40; // bottom of tower area
+let towerHeight = 0; // number of blocks stacked
+let score = 0;
+
+// Game state
+let state = 'start'; // start, playing, over
+let currentBlock = null;
+let blockTimer = 0;
+let blockDuration = 2000; // ms
+let lastDropTime = 0;
+let dropDelay = 500; // ms between drops
+
+// Input handling
+let isPressed = false;
+function shouldDrop() {
+    return isPressed && state==='playing';
+}
+function setPressed(e) {
+    if (state==='start' || state==='over') {
+        // tap anywhere to start or restart
+        if (state==='start') {
+            startGame();
+        } else if (state==='over') {
+            restartGame();
+        }
+    } else {
+        isPressed = true;
+    }
+}
+function releasePressed() {
+    isPressed = false;
+}
+
+// Mouse / Touch
+canvas.addEventListener('mousedown', setPressed);
+canvas.addEventListener('mouseup', releasePressed);
+canvas.addEventListener('mouseleave', releasePressed);
+canvas.addEventListener('touchstart', (e)=>{ e.preventDefault(); setPressed(e); });
+canvas.addEventListener('touchend', (e)=>{ e.preventDefault(); releasePressed(); });
+canvas.addEventListener('touchcancel', (e)=>{ e.preventDefault(); releasePressed(); });
+
+// Keyboard
+document.addEventListener('keydown', (e)=>{
+    if (e.code==='Space' || e.code==='Enter') {
+        e.preventDefault();
+        setPressed(e);
+    }
+});
+document.addEventListener('keyup', (e)=>{
+    if (e.code==='Space' || e.code==='Enter') {
+        e.preventDefault();
+        releasePressed();
+    }
+});
+
+// Game functions
+function startGame() {
+    state = 'playing';
+    towerHeight = 0;
+    score = 0;
+    spawnBlock();
+    draw();
+}
+function restartGame() {
+    state = 'playing';
+    towerHeight = 0;
+    score = 0;
+    spawnBlock();
+    draw();
+}
+function spawnBlock() {
+    // Random horizontal start offset, then oscillate
+    const angleOffset = Math.random()*Math.PI*2;
+    currentBlock = {
+        startAngle: angleOffset,
+        timer: 0,
+        active: true
+    };
+}
+function dropBlock() {
+    if (!currentBlock || !currentBlock.active) return;
+    const t = currentBlock.timer;
+    const angle = currentBlock.startAngle + t*0.001; // angular speed
+    const blockX = towerX + (w/2 - blockW/2)*Math.sin(angle);
+    const overlapDist = Math.abs(blockX - towerX);
+    const overlapWidth = blockW - overlapDist*2; // because each side cut equally
+    if (overlapWidth > 0) {
+        // Successful drop – add block (truncated if needed)
+        const drawW = Math.max(0, overlapWidth);
+        const y = towerBaseY - towerHeight*blockH;
+        // store the block for rendering
+        currentBlock.placed = {x: towerX, y, w: drawW, h: blockH};
+        towerHeight++;
+        score++;
+        // prepare next block after short delay
+        setTimeout(spawnBlock, dropDelay);
+    } else {
+        // Miss – game over
+        currentBlock.active = false;
+        state = 'over';
+        // show game over screen after a moment
+        setTimeout(()=>{
+            draw(); // draws game over screen
+        }, 500);
+    }
+    // reset input flag for this block
+    isPressed = false;
+}
+function update(timestamp) {
+    if (state!=='playing') return;
+    // Update current block timer
+    if (currentBlock && currentBlock.active) {
+        currentBlock.timer = timestamp;
+        // If block has been active too long without being dropped, force drop (fail)
+        if (timestamp - currentBlock.startTime > blockDuration) {
+            // treat as missed
+            currentBlock.active = false;
+            state = 'over';
+            setTimeout(()=>{ draw(); }, 500);
+            return;
+        }
+    }
+    // Drop if input pressed
+    if (shouldDrop()) {
+        dropBlock();
+    }
+    draw();
+    requestAnimationFrame(update);
+}
+
+// Drawing
+function drawBackground() {
+    ctx.fillStyle = '#1a1a2e';
+    ctx.fillRect(0,0,w,h);
+}
+function drawStartScreen() {
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 32px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('Stack Drop', w/2, h/3);
+    ctx.font = '16px Arial';
+    ctx.fillText('Tap or press Space/Enter to start', w/2, h/2);
+    // Credit
+    ctx.fillText('StudioRApps', w/2, h - 40);
+    ctx.font = '12px Arial';
+    ctx.fillText('StudioRApps', w/2, h - 20);
+}
+function drawGameOverScreen() {
+    ctx.fillStyle = '#ff4757';
+    ctx.font = 'bold 40px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('Game Over', w/2, h/3);
+    ctx.fillStyle = '#fff';
+    ctx.font = '24px Arial';
+    ctx.fillText('Score: '+score, w/2, h/2);
+    ctx.font = '16px Arial';
+    ctx.fillText('Tap or press Space/Enter to restart', w/2, h*0.7);
+    ctx.fillText('StudioRApps', w/2, h - 40);
+    ctx.font = '12px Arial';
+    ctx.fillText('StudioRApps', w/2, h - 20);
+}
+function drawTower() {
+    const baseY = towerBaseY;
+    for (let i=0; i<towerHeight; i++) {
+        const y = baseY - i*blockH;
+        ctx.fillStyle = '#0f3460';
+        ctx.fillRect(towerX - blockW/2, y, blockW, blockH);
+        // highlight edges
+        ctx.strokeStyle = '#16213e';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(towerX - blockW/2, y, blockW, blockH);
+    }
+}
+function drawCurrentBlock() {
+    if (!currentBlock || !currentBlock.active) return;
+    const t = currentBlock.timer;
+    const angle = currentBlock.startAngle + t*0.001;
+    const blockX = towerX + (w/2 - blockW/2)*Math.sin(angle);
+    const blockY = h - blockH*2; // float above tower
+    // Draw block (full size for visual, but we will clip later)
+    ctx.fillStyle = '#e94560';
+    ctx.fillRect(blockX - blockW/2, blockY - blockH/2, blockW, blockH);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(blockX - blockW/2, blockY - blockH/2, blockW, blockH);
+    // If block is placed (after drop), draw the truncated version on tower
+    if (currentBlock.placed) {
+        const p = currentBlock.placed;
+        ctx.fillStyle = '#ff6b6b';
+        ctx.fillRect(p.x - p.w/2, p.y, p.w, p.h);
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.x - p.w/2, p.y, p.w, p.h);
+    }
+}
+function drawScore() {
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 24px Arial';
+    ctx.textAlign = 'left';
+    ctx.fillText('Score: '+score, 20, 30);
+}
+function draw() {
+    drawBackground();
+    if (state==='start') {
+        drawStartScreen();
+    } else if (state==='over') {
+        drawGameOverScreen();
+    } else {
+        drawTower();
+        drawCurrentBlock();
+        drawScore();
+    }
+}
+
+// Initialize
+draw(); // draw start screen on first frame
+requestAnimationFrame((ts)=>{ update(ts); });
+
+// Ensure canvas is opaque and start screen drawn on first frame (already done)
+</script>
+</body>
+</html>

@@ -18,6 +18,7 @@ Quick-play browser games for a spare minute. A new game arrives every week. Play
 | [Stack Drop](https://gituserc1140.github.io/StudioRApps-Games/games/stack-drop/) | 2026-12-30 |
 | [Lane Hopper](https://gituserc1140.github.io/StudioRApps-Games/games/lane-hopper/) | 2026-12-30 |
 | [Color Match Tap](https://gituserc1140.github.io/StudioRApps-Games/games/color-match-tap/) | 2026-12-30 |
+| [Arrow Dodge](https://gituserc1140.github.io/StudioRApps-Games/games/arrow-dodge/) | 2026-12-30 |
 
 ## How to play
 

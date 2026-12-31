@@ -19,6 +19,12 @@ Quick-play browser games for a spare minute. A new game arrives every week. Play
 | [Lane Hopper](https://gituserc1140.github.io/StudioRApps-Games/games/lane-hopper/) | 2026-12-30 |
 | [Color Match Tap](https://gituserc1140.github.io/StudioRApps-Games/games/color-match-tap/) | 2026-12-30 |
 | [Arrow Dodge](https://gituserc1140.github.io/StudioRApps-Games/games/arrow-dodge/) | 2026-12-30 |
+| [Kingdom Defender](https://gituserc1140.github.io/Kingdom_Defender_Game_App/docs/) | Classic |
+| [Gravity Shift](https://gituserc1140.github.io/Gravity_Shift_Game_App/docs/) | Classic |
+| [Cube Escape 2D](https://gituserc1140.github.io/Cube_Escape_2D_Game_App/) | Classic |
+| [Neon Dash](https://gituserc1140.github.io/Neon_Dash_Micro_Game_App/docs/) | Classic |
+| [Sky Drift](https://gituserc1140.github.io/Sky-Drift_Micro_Game_App/docs/) | Classic |
+| [Pixel Runner](https://gituserc1140.github.io/Pixel_Runner_Micro_Game_App/docs/) | Classic |
 
 ## How to play
 

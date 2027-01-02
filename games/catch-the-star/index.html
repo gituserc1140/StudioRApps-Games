@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Catch the Star</title>
+<style>
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #070b18;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    touch-action: none;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 35%, #162247 0%, #070b18 75%);
+  }
+  canvas {
+    display: block;
+    background: #0a1026;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    max-width: 100vw;
+    max-height: 100vh;
+    touch-action: none;
+    cursor: pointer;
+  }
+  @media (max-aspect-ratio: 9/16) {
+    canvas {
+      border-radius: 0;
+      box-shadow: none;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <canvas id="game" width="540" height="960"></canvas>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const W = 540;
+  const H = 960;
+  const MAX_MISSES = 3;
+  const STORAGE_KEY = 'catch_the_star_best_v1';
+
+  // Resize canvas display crisply while keeping logical 540x960 space
+  function resizeCanvas() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const targetRatio = W / H;
+    let cw = vw;
+    let ch = cw / targetRatio;
+    if (ch > vh) {
+      ch = vh;
+      cw = ch * targetRatio;
+    }
+    canvas.style.width = Math.floor(cw) + 'px';
+    canvas.style.height = Math.floor(ch) + 'px';
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // Safe localStorage
+  function loadBest() {
+    try {
+      const v = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10);
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+  function saveBest(val) {
+    try {
+      localStorage.setItem(STORAGE_KEY, String(val));
+    } catch (_) {}
+  }
+
+  // Minimal Web Audio synthesizer (unlocked on user gesture)
+  let audioCtx = null;
+  function ensureAudio() {
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    } catch (_) {}
+  }
+  function playTone(freq, endFreq, dur, type, vol) {
+    try {
+      if (!audioCtx || audioCtx.state !== 'running') return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq && endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      }
+      gain.gain.setValueAtTime(vol || 0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    } catch (_) {}
+  }
+  function sfxCatch(kind, combo) {
+    const pitchBoost = Math.min(combo * 28, 340);
+    if (kind === 'super') {
+      playTone(620 + pitchBoost * 0.5, 1180 + pitchBoost * 0.5, 0.22, 'triangle', 0.11);
+      setTimeout(() => playTone(880 + pitchBoost * 0.4, 1520, 0.2, 'sine', 0.09), 55);
+    } else if (kind === 'swift') {
+      playTone(540 + pitchBoost * 0.5, 980 + pitchBoost * 0.5, 0.16, 'triangle', 0.09);
+    } else {
+      playTone(460 + pitchBoost * 0.5, 820 + pitchBoost * 0.5, 0.14, 'sine', 0.09);
+    }
+  }
+  function sfxMiss() {
+    playTone(210, 88, 0.26, 'sawtooth', 0.08);
+  }
+  function sfxStart() {
+    playTone(392, 587, 0.14, 'triangle', 0.09);
+    setTimeout(() => playTone(587, 784, 0.18, 'sine', 0.09), 80);
+  }
+  function sfxGameOver() {
+    playTone(330, 220, 0.22, 'triangle', 0.09);
+    setTimeout(() => playTone(220, 140, 0.34, 'sawtooth', 0.07), 140);
+  }
+
+  // Game state
+  let state = 'start'; // 'start' | 'play' | 'over'
+  let score = 0;
+  let best = loadBest();
+  let misses = 0;
+  let combo = 0;
+  let maxCombo = 0;
+  let elapsed = 0;
+  let spawnTimer = 0.65;
+  let gameOverLock = 0;
+  let shakeTime = 0;
+  let shakeMag = 0;
+  let missFlash = 0;
+  let time = 0;
+  let isNewBest = false;
+
+  // Basket
+  const basket = {
+    x: W / 2,
+    y: 822,
+    w: 118,
+    h: 50,
+    vx: 0,
+    tilt: 0,
+    squash: 0,
+    glow: 0,
+    targetX: null
+  };
+
+  // Input tracking
+  const keys = { left: false, right: false };
+  let pointerActive = false;
+  let pointerMode = null; // 'drag' | 'zone-left' | 'zone-right'
+  let pointerId = null;
+  let pointerStartX = 0;
+  let pointerLastX = 0;
+  let pointerDragOffset = 0;
+  let pointerMoved = false;
+  let zoneLeftGlow = 0;
+  let zoneRightGlow = 0;
+
+  // Entities
+  let stars = [];
+  let particles = [];
+  let popups = [];
+  let bgStars = [];
+  let shootingStars = [];
+  let shootTimer = 3.5;
+
+  // Initialize background starfield
+  for (let i = 0; i < 88; i++) {
+    bgStars.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: 0.7 + Math.random() * 2.1,
+      alpha: 0.25 + Math.random() * 0.65,
+      twinkleSpeed: 1.0 + Math.random() * 2.8,
+      twinkleOffset: Math.random() * Math.PI * 2,
+      layer: i % 3 === 0 ? 1 : 0.4
+    });
+  }
+
+  function resetGame() {
+    score = 0;
+    misses = 0;
+    combo = 0;
+    maxCombo = 0;
+    elapsed = 0;
+    spawnTimer = 0.48;
+    shakeTime = 0;
+    shakeMag = 0;
+    missFlash = 0;
+    isNewBest = false;
+    stars = [];
+    particles = [];
+    popups = [];
+    basket.x = W / 2;
+    basket.vx = 0;
+    basket.tilt = 0;
+    basket.squash = 0;
+    basket.glow = 0;
+    basket.targetX = null;
+    state = 'play';
+    sfxStart();
+    // Spawn an inviting first star right away
+    spawnStar(W / 2 + (Math.random() - 0.5) * 140, -34, 'normal');
+  }
+
+  function startOrRestart() {
+    ensureAudio();
+    if (state === 'start') {
+      resetGame();
+    } else if (state === 'over' && gameOverLock <= 0) {
+      resetGame();
+    }
+  }
+
+  // Coordinate helper
+  function getCanvasPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * W;
+    const y = ((e.clientY - rect.top) / rect.height) * H;
+    return { x, y };
+  }
+
+  // Pointer controls: supports both drag anywhere & tilt-like left/right touch zones
+  canvas.addEventListener('pointerdown', (e) => {
+    ensureAudio();
+    const pos = getCanvasPos(e);
+    if (state !== 'play') {
+      startOrRestart();
+      return;
+    }
+    pointerActive = true;
+    pointerId = e.pointerId;
+    pointerStartX = pos.x;
+    pointerLastX = pos.x;
+    pointerMoved = false;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+    // If user grabs near the basket, enter immediate drag mode
+    if (Math.abs(pos.y - basket.y) < 110 && Math.abs(pos.x - basket.x) < 115) {
+      pointerMode = 'drag';
+      pointerDragOffset = basket.x - pos.x;
+      basket.targetX = basket.x;
+    } else {
+      // Tilt-like touch zones: left half moves left, right half moves right
+      // (switches to drag seamlessly if the user slides horizontally)
+      pointerMode = pos.x < W / 2 ? 'zone-left' : 'zone-right';
+      pointerDragOffset = 0;
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointerActive || e.pointerId !== pointerId || state !== 'play') return;
+    const pos = getCanvasPos(e);
+    if (!pointerMoved && Math.abs(pos.x - pointerStartX) > 12) {
+      pointerMoved = true;
+      pointerMode = 'drag';
+      pointerDragOffset = Math.max(-45, Math.min(45, basket.x - pos.x)) * 0;
+    }
+    if (pointerMode === 'drag') {
+      basket.targetX = Math.max(basket.w / 2 + 12, Math.min(W - basket.w / 2 - 12, pos.x + pointerDragOffset));
+    }
+    pointerLastX = pos.x;
+  });
+
+  function endPointer(e) {
+    if (pointerId !== null && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+    pointerActive = false;
+    pointerMode = null;
+    pointerId = null;
+    basket.targetX = null;
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'mouse' && pointerMode === 'drag') return;
+    if (e.pointerType === 'mouse') endPointer(e);
+  });
+
+  // Keyboard controls
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+      keys.left = true;
+      e.preventDefault();
+    } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+      keys.right = true;
+      e.preventDefault();
+    } else if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (state === 'start' || state === 'over') {
+        startOrRestart();
+      }
+    }
+  }, { passive: false });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+  });
+
+  // Spawn a falling star
+  function spawnStar(forcedX, forcedY, forcedKind) {
+    const r = Math.random();
+    let kind = forcedKind || 'normal';
+    if (!forcedKind) {
+      if (elapsed > 8 && r < 0.14) kind = 'super';
+      else if (elapsed > 4 && r < 0.36) kind = 'swift';
+      else kind = 'normal';
+    }
+
+    const diff = Math.min(elapsed / 70, 1);
+    const radius = kind === 'super' ? 24 : kind === 'swift' ? 17 : 20;
+    const baseSpeed = 240 + diff * 210 + Math.min(score * 1.4, 95);
+    const speedMul = kind === 'swift' ? 1.24 : kind === 'super' ? 1.08 : 1.0;
+    const margin = 44;
+    const x = forcedX !== undefined ? forcedX : margin + Math.random() * (W - margin * 2);
+    const y = forcedY !== undefined ? forcedY : -radius - 16;
+
+    stars.push({
+      x,
+      y,
+      r: radius,
+      vy: baseSpeed * speedMul * (0.93 + Math.random() * 0.14),
+      vx: (Math.random() - 0.5) * (20 + diff * 48),
+      rot: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * (kind === 'swift' ? 5.2 : 2.8),
+      kind,
+      points: kind === 'super' ? 3 : kind === 'swift' ? 2 : 1,
+      trail: [],
+      pulse: Math.random() * Math.PI * 2
+    });
+  }
+
+  function addBurst(x, y, color, count, speedScale = 1) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const spd = (65 + Math.random() * 200) * speedScale;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 40,
+        size: 2.5 + Math.random() * 4.5,
+        life: 0.45 + Math.random() * 0.35,
+        maxLife: 0.8,
+        color,
+        star: Math.random() < 0.45
+      });
+    }
+  }
+
+  function addPopup(x, y, text, color, scale = 1) {
+    popups.push({
+      x,
+      y,
+      vy: -78,
+      text,
+      color,
+      life: 0.85,
+      maxLife: 0.85,
+      scale
+    });
+  }
+
+  // Drawing helpers
+  function drawStarShape(cx, cy, spikes, outerR, innerR, rot) {
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const rad = i % 2 === 0 ? outerR : innerR;
+      const a = rot + (i * Math.PI) / spikes - Math.PI / 2;
+      const px = cx + Math.cos(a) * rad;
+      const py = cy + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function starColors(kind) {
+    if (kind === 'super') {
+      return { core: '#fff7fb', mid: '#ff7ad9', outer: '#ff3fa4', glow: 'rgba(255, 92, 184, 0.55)' };
+    }
+    if (kind === 'swift') {
+      return { core: '#f2ffff', mid: '#7ef3ff', outer: '#27c5ff', glow: 'rgba(72, 224, 255, 0.5)' };
+    }
+    return { core: '#fffde7', mid: '#ffe45e', outer: '#ffaa1d', glow: 'rgba(255, 210, 64, 0.52)' };
+  }
+
+  function drawBackground(dt) {
+    // Rich night sky gradient (opaque fill on every frame)
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#070b1f');
+    sky.addColorStop(0.52, '#101b42');
+    sky.addColorStop(0.84, '#1b2758');
+    sky.addColorStop(1, '#22224a');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+
+    // Soft nebula glows
+    const g1 = ctx.createRadialGradient(W * 0.22, H * 0.24, 10, W * 0.22, H * 0.24, 260);
+    g1.addColorStop(0, 'rgba(92, 128, 255, 0.14)');
+    g1.addColorStop(1, 'rgba(92, 128, 255, 0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, W, H);
+
+    const g2 = ctx.createRadialGradient(W * 0.8, H * 0.42, 10, W * 0.8, H * 0.42, 240);
+    g2.addColorStop(0, 'rgba(218, 92, 255, 0.11)');
+    g2.addColorStop(1, 'rgba(218, 92, 255, 0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle moon crescent in upper-right
+    ctx.save();
+    ctx.translate(W - 86, 148);
+    const moonGlow = ctx.createRadialGradient(0, 0, 12, 0, 0, 95);
+    moonGlow.addColorStop(0, 'rgba(255, 248, 210, 0.22)');
+    moonGlow.addColorStop(1, 'rgba(255, 248, 210, 0)');
+    ctx.fillStyle = moonGlow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 247, 214, 0.88)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0c1535';
+    ctx.beginPath();
+    ctx.arc(10, -6, 23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Twinkling stars
+    for (let i = 0; i < bgStars.length; i++) {
+      const s = bgStars[i];
+      const tw = 0.5 + 0.5 * Math.sin(time * s.twinkleSpeed + s.twinkleOffset);
+      ctx.fillStyle = `rgba(255, 250, 232, ${s.alpha * (0.45 + tw * 0.55)})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Occasional decorative shooting star
+    shootTimer -= dt;
+    if (shootTimer <= 0) {
+      shootTimer = 4.2 + Math.random() * 4.5;
+      shootingStars.push({
+        x: Math.random() * W * 0.7,
+        y: 60 + Math.random() * 260,
+        vx: 360 + Math.random() * 140,
+        vy: 140 + Math.random() * 90,
+        life: 0.7,
+        maxLife: 0.7
+      });
+    }
+    for (let i = shootingStars.length - 1; i >= 0; i--) {
+      const st = shootingStars[i];
+      st.x += st.vx * dt;
+      st.y += st.vy * dt;
+      st.life -= dt;
+      const a = Math.max(0, st.life / st.maxLife);
+      const grad = ctx.createLinearGradient(st.x, st.y, st.x - st.vx * 0.14, st.y - st.vy * 0.14);
+      grad.addColorStop(0, `rgba(255,255,255,${a * 0.85})`);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(st.x, st.y);
+      ctx.lineTo(st.x - st.vx * 0.14, st.y - st.vy * 0.14);
+      ctx.stroke();
+      if (st.life <= 0) shootingStars.splice(i, 1);
+    }
+
+    // Distant rolling hill silhouettes at the bottom
+    ctx.fillStyle = '#0d1430';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(0, 865);
+    ctx.quadraticCurveTo(135, 818, 290, 862);
+    ctx.quadraticCurveTo(425, 900, W, 845);
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#090e24';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(0, 898);
+    ctx.quadraticCurveTo(160, 862, 340, 902);
+    ctx.quadraticCurveTo(450, 926, W, 888);
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle touch zone glows during play
+    if (state === 'play') {
+      if (zoneLeftGlow > 0.01) {
+        const lg = ctx.createLinearGradient(0, 0, W * 0.35, 0);
+        lg.addColorStop(0, `rgba(120, 185, 255, ${zoneLeftGlow * 0.16})`);
+        lg.addColorStop(1, 'rgba(120, 185, 255, 0)');
+        ctx.fillStyle = lg;
+        ctx.fillRect(0, 0, W * 0.35, H);
+      }
+      if (zoneRightGlow > 0.01) {
+        const rg = ctx.createLinearGradient(W, 0, W * 0.65, 0);
+        rg.addColorStop(0, `rgba(120, 185, 255, ${zoneRightGlow * 0.16})`);
+        rg.addColorStop(1, 'rgba(120, 185, 255, 0)');
+        ctx.fillStyle = rg;
+        ctx.fillRect(W * 0.65, 0, W * 0.35, H);
+      }
+    }
+  }
+
+  function drawFallingStar(s) {
+    const c = starColors(s.kind);
+    const pulse = 1 + Math.sin(time * 7 + s.pulse) * (s.kind === 'super' ? 0.14 : 0.06);
+
+    // Motion trail
+    for (let i = 0; i < s.trail.length; i++) {
+      const t = s.trail[i];
+      const frac = (i + 1) / s.trail.length;
+      ctx.fillStyle = c.glow.replace(/[\d.]+\)$/, (frac * 0.36).toFixed(3) + ')');
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, s.r * frac * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Outer halo
+    const halo = ctx.createRadialGradient(s.x, s.y, s.r * 0.2, s.x, s.y, s.r * 1.9 * pulse);
+    halo.addColorStop(0, c.glow);
+    halo.addColorStop(1, 'rgba(255, 220, 90, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r * 1.9 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Star body
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    const grad = ctx.createRadialGradient(0, -s.r * 0.15, 2, 0, 0, s.r * pulse);
+    grad.addColorStop(0, c.core);
+    grad.addColorStop(0.55, c.mid);
+    grad.addColorStop(1, c.outer);
+    drawStarShape(0, 0, 5, s.r * pulse, s.r * 0.46 * pulse, 0);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBasket() {
+    ctx.save();
+    ctx.translate(basket.x, basket.y);
+    const scaleX = 1 + basket.squash * 0.22;
+    const scaleY = 1 - basket.squash * 0.18;
+    ctx.rotate(basket.tilt);
+    ctx.scale(scaleX, scaleY);
+
+    const w = basket.w;
+    const h = basket.h;
+
+    // Catch glow beneath rim
+    if (basket.glow > 0.01) {
+      const gg = ctx.createRadialGradient(0, -h * 0.1, 8, 0, -h * 0.1, w * 0.85);
+      gg.addColorStop(0, `rgba(255, 232, 118, ${basket.glow * 0.6})`);
+      gg.addColorStop(1, 'rgba(255, 232, 118, 0)');
+      ctx.fillStyle = gg;
+      ctx.beginPath();
+      ctx.arc(0, -h * 0.1, w * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Soft ground shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(0, h * 0.72, w * 0.46, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Basket body (woven warm wood trapezoid)
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.48, -h * 0.36);
+    ctx.lineTo(w * 0.48, -h * 0.36);
+    ctx.lineTo(w * 0.34, h * 0.56);
+    ctx.quadraticCurveTo(0, h * 0.72, -w * 0.34, h * 0.56);
+    ctx.closePath();
+
+    const bodyGrad = ctx.createLinearGradient(0, -h * 0.36, 0, h * 0.68);
+    bodyGrad.addColorStop(0, '#f0a64c');
+    bodyGrad.addColorStop(0.55, '#c97828');
+    bodyGrad.addColorStop(1, '#8c4c15');
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    // Woven cross-lines clipped inside basket
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(72, 34, 8, 0.35)';
+    ctx.lineWidth = 3;
+    for (let y = -h * 0.1; y < h * 0.62; y += 14) {
+      ctx.beginPath();
+      ctx.moveTo(-w * 0.52, y);
+      ctx.lineTo(w * 0.52, y);
+      ctx.stroke();
+    }
+    for (let x = -w * 0.4; x <= w * 0.4; x += 18) {
+      ctx.beginPath();
+      ctx.moveTo(x * 1.15, -h * 0.36);
+      ctx.lineTo(x * 0.78, h * 0.66);
+      ctx.stroke();
+    }
+    // Star emblem on front
+    drawStarShape(0, h * 0.14, 5, 11, 5, 0);
+    ctx.fillStyle = 'rgba(255, 240, 175, 0.85)';
+    ctx.fill();
+    ctx.restore();
+
+    // Basket outline
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.48, -h * 0.36);
+    ctx.lineTo(w * 0.48, -h * 0.36);
+    ctx.lineTo(w * 0.34, h * 0.56);
+    ctx.quadraticCurveTo(0, h * 0.72, -w * 0.34, h * 0.56);
+    ctx.closePath();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#5c2f0c';
+    ctx.stroke();
+
+    // Basket rim
+    roundRectPath(-w * 0.53, -h * 0.52, w * 1.06, 17, 8.5);
+    const rimGrad = ctx.createLinearGradient(0, -h * 0.52, 0, -h * 0.52 + 17);
+    rimGrad.addColorStop(0, '#ffd485');
+    rimGrad.addColorStop(0.55, '#e3963d');
+    rimGrad.addColorStop(1, '#a95f1b');
+    ctx.fillStyle = rimGrad;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#5c2f0c';
+    ctx.stroke();
+
+    // Subtle specular highlight on rim
+    ctx.strokeStyle = 'rgba(255, 250, 224, 0.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.42, -h * 0.45);
+    ctx.lineTo(w * 0.42, -h * 0.45);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const a = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.color;
+      if (p.star) {
+        drawStarShape(p.x, p.y, 4, p.size * 1.4, p.size * 0.55, time * 5 + i);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawPopups() {
+    for (let i = 0; i < popups.length; i++) {
+      const p = popups[i];
+      const a = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.font = `800 ${Math.round(28 * p.scale)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(10, 14, 32, 0.85)';
+      ctx.strokeText(p.text, p.x, p.y);
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y);
+      ctx.restore();
+    }
+  }
+
+  function drawHUD() {
+    // Score pill (top left)
+    ctx.save();
+    roundRectPath(18, 18, 152, 62, 18);
+    ctx.fillStyle = 'rgba(9, 15, 36, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(202, 218, 255, 0.78)';
+    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE', 34, 38);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 28px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(String(score), 34, 67);
+
+    // Lives (top right - 3 stars)
+    roundRectPath(W - 154, 18, 136, 62, 18);
+    ctx.fillStyle = 'rgba(9, 15, 36, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(202, 218, 255, 0.78)';
+    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('STARS LEFT', W - 86, 36);
+
+    const remaining = Math.max(0, MAX_MISSES - misses);
+    for (let i = 0; i < MAX_MISSES; i++) {
+      const sx = W - 122 + i * 36;
+      const sy = 58;
+      drawStarShape(sx, sy, 5, 13, 6, 0);
+      if (i < remaining) {
+        ctx.fillStyle = '#ffd94a';
+        ctx.fill();
+        ctx.strokeStyle = '#fff6c2';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 100, 120, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
+    // Combo badge (top center)
+    if (combo >= 3) {
+      const pulse = 1 + Math.sin(time * 9) * 0.06;
+      ctx.save();
+      ctx.translate(W / 2, 48);
+      ctx.scale(pulse, pulse);
+      roundRectPath(-56, -18, 112, 36, 18);
+      ctx.fillStyle = 'rgba(255, 188, 56, 0.92)';
+      ctx.fill();
+      ctx.fillStyle = '#231300';
+      ctx.font = '800 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${combo}x COMBO`, 0, 1);
+      ctx.restore();
+    }
+
+    // Subtle control hint for first few seconds
+    if (elapsed < 4.2) {
+      const a = elapsed < 3.0 ? 0.65 : Math.max(0, (4.2 - elapsed) / 1.2) * 0.65;
+      ctx.fillStyle = `rgba(220, 232, 255, ${a})`;
+      ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('← Tap / Hold Sides • Drag Basket • Arrows →', W / 2, 916);
+    }
+
+    // StudioRApps credit
+    ctx.fillStyle = 'rgba(210, 224, 255, 0.5)';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('StudioRApps', W - 20, H - 14);
+    ctx.restore();
+  }
+
+  function drawStartScreen() {
+    // Decorative floating stars behind the title
+    const floatA = Math.sin(time * 2.1) * 10;
+    const floatB = Math.sin(time * 2.7 + 1.5) * 12;
+    const floatC = Math.sin(time * 1.9 + 3.0) * 9;
+
+    drawFallingStar({ x: 112, y: 235 + floatA, r: 22, rot: time * 0.7, kind: 'swift', trail: [], pulse: 0 });
+    drawFallingStar({ x: 430, y: 270 + floatB, r: 26, rot: -time * 0.6, kind: 'super', trail: [], pulse: 1 });
+    drawFallingStar({ x: 270, y: 175 + floatC, r: 30, rot: time * 0.45, kind: 'normal', trail: [], pulse: 2 });
+
+    // Gentle idle basket preview
+    basket.x = W / 2 + Math.sin(time * 1.15) * 68;
+    basket.tilt = Math.cos(time * 1.15) * 0.08;
+    basket.squash = 0;
+    basket.glow = 0.25 + 0.15 * Math.sin(time * 3);
+    drawBasket();
+
+    // Title
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.shadowColor = 'rgba(255, 212, 70, 0.55)';
+    ctx.shadowBlur = 24;
+    ctx.font = '900 58px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillStyle = '#ffe97d';
+    ctx.fillText('CATCH', W / 2, 342);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 46px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('THE STAR', W / 2, 398);
+    ctx.shadowBlur = 0;
+
+    // Subtitle card
+    roundRectPath(66, 444, W - 132, 132, 22);
+    ctx.fillStyle = 'rgba(10, 17, 42, 0.68)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#e8f0ff';
+    ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Catch falling stars in your basket.', W / 2, 480);
+    ctx.fillStyle = '#ffc94d';
+    ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Gold +1  •  Cyan +2  •  Pink +3', W / 2, 514);
+    ctx.fillStyle = 'rgba(255, 148, 162, 0.95)';
+    ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Miss 3 stars and it\'s game over!', W / 2, 548);
+
+    // Best score badge if present
+    if (best > 0) {
+      roundRectPath(W / 2 - 86, 598, 172, 36, 18);
+      ctx.fillStyle = 'rgba(255, 217, 74, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 217, 74, 0.45)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#ffe588';
+      ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(`BEST: ${best}`, W / 2, 616);
+    }
+
+    // Play button
+    const pulse = 1 + Math.sin(time * 4.2) * 0.035;
+    ctx.save();
+    ctx.translate(W / 2, 686);
+    ctx.scale(pulse, pulse);
+    roundRectPath(-122, -32, 244, 64, 32);
+    const btnGrad = ctx.createLinearGradient(0, -32, 0, 32);
+    btnGrad.addColorStop(0, '#ffe366');
+    btnGrad.addColorStop(1, '#ff9f1c');
+    ctx.fillStyle = btnGrad;
+    ctx.shadowColor = 'rgba(255, 170, 28, 0.45)';
+    ctx.shadowBlur = 20;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#251400';
+    ctx.font = '900 22px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('TAP TO PLAY', 0, 1);
+    ctx.restore();
+
+    // Controls hint
+    ctx.fillStyle = 'rgba(205, 222, 255, 0.78)';
+    ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Arrow Keys • Drag • Tap Left / Right • Space', W / 2, 748);
+
+    // StudioRApps credit
+    ctx.fillStyle = 'rgba(210, 224, 255, 0.65)';
+    ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('StudioRApps', W / 2, H - 22);
+    ctx.restore();
+  }
+
+  function drawGameOverScreen() {
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 8, 22, 0.66)';
+    ctx.fillRect(0, 0, W, H);
+
+    // Card
+    roundRectPath(54, 232, W - 108, 456, 28);
+    ctx.fillStyle = 'rgba(13, 21, 50, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Header
+    ctx.fillStyle = '#ff8a9e';
+    ctx.font = '900 44px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('GAME OVER', W / 2, 304);
+
+    if (isNewBest) {
+      roundRectPath(W / 2 - 90, 338, 180, 30, 15);
+      ctx.fillStyle = 'rgba(255, 216, 74, 0.25)';
+      ctx.fill();
+      ctx.fillStyle = '#ffe272';
+      ctx.font = '800 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('★ NEW BEST SCORE ★', W / 2, 353);
+    }
+
+    // Score display
+    ctx.fillStyle = 'rgba(198, 215, 255, 0.8)';
+    ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('SCORE', W / 2, 404);
+
+    ctx.fillStyle = '#ffe875';
+    ctx.font = '900 68px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(String(score), W / 2, 458);
+
+    // Stats row
+    roundRectPath(92, 506, W - 184, 70, 18);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(198, 215, 255, 0.72)';
+    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('BEST', W / 2 - 86, 528);
+    ctx.fillText('MAX COMBO', W / 2 + 86, 528);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(String(best), W / 2 - 86, 556);
+    ctx.fillText(`${maxCombo}x`, W / 2 + 86, 556);
+
+    // Restart button
+    const ready = gameOverLock <= 0;
+    const pulse = ready ? 1 + Math.sin(time * 4.2) * 0.03 : 1;
+    ctx.save();
+    ctx.translate(W / 2, 626);
+    ctx.scale(pulse, pulse);
+    roundRectPath(-122, -31, 244, 62, 31);
+    const btnGrad = ctx.createLinearGradient(0, -31, 0, 31);
+    btnGrad.addColorStop(0, ready ? '#ffe366' : '#8b8f9e');
+    btnGrad.addColorStop(1, ready ? '#ff9f1c' : '#656978');
+    ctx.fillStyle = btnGrad;
+    ctx.fill();
+    ctx.fillStyle = '#241300';
+    ctx.font = '900 21px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('PLAY AGAIN', 0, 1);
+    ctx.restore();
+
+    // Credit
+    ctx.fillStyle = 'rgba(210, 224, 255, 0.58)';
+    ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('StudioRApps', W / 2, H - 22);
+    ctx.restore();
+  }
+
+  function updatePlay(dt) {
+    elapsed += dt;
+
+    // Input force for keyboard & tilt-like touch zones
+    const moveLeft = keys.left || (pointerActive && pointerMode === 'zone-left');
+    const moveRight = keys.right || (pointerActive && pointerMode === 'zone-right');
+
+    zoneLeftGlow = Math.max(0, zoneLeftGlow + ((moveLeft ? 1 : 0) - zoneLeftGlow) * Math.min(1, dt * 12));
+    zoneRightGlow = Math.max(0, zoneRightGlow + ((moveRight ? 1 : 0) - zoneRightGlow) * Math.min(1, dt * 12));
+
+    const maxSpeed = 590;
+    const minX = basket.w / 2 + 12;
+    const maxX = W - basket.w / 2 - 12;
+
+    if (pointerActive && pointerMode === 'drag' && basket.targetX !== null) {
+      const prevX = basket.x;
+      const follow = 1 - Math.exp(-22 * dt);
+      basket.x += (basket.targetX - basket.x) * follow;
+      basket.vx = (basket.x - prevX) / Math.max(dt, 0.001);
+    } else if (moveLeft !== moveRight) {
+      const dir = moveRight ? 1 : -1;
+      basket.vx += dir * 3200 * dt;
+      if (Math.abs(basket.vx) > maxSpeed) basket.vx = dir * maxSpeed;
+      basket.x += basket.vx * dt;
+    } else {
+      basket.vx *= Math.exp(-13 * dt);
+      basket.x += basket.vx * dt;
+    }
+
+    if (basket.x < minX) {
+      basket.x = minX;
+      if (basket.vx < 0) basket.vx = 0;
+    } else if (basket.x > maxX) {
+      basket.x = maxX;
+      if (basket.vx > 0) basket.vx = 0;
+    }
+
+    // Basket tilt & animation recovery
+    const targetTilt = Math.max(-0.22, Math.min(0.22, basket.vx / 2600));
+    basket.tilt += (targetTilt - basket.tilt) * Math.min(1, dt * 14);
+    basket.squash *= Math.exp(-12 * dt);
+    basket.glow *= Math.exp(-5 * dt);
+
+    // Spawn stars
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnStar();
+      const diff = Math.min(elapsed / 65, 1);
+      const baseInterval = 1.05 - diff * 0.56;
+      spawnTimer = baseInterval * (0.78 + Math.random() * 0.44);
+      // Occasional double star later in the run
+      if (elapsed > 18 && Math.random() < 0.16 + diff * 0.18) {
+        setTimeout(() => {
+          if (state === 'play') spawnStar();
+        }, 210);
+      }
+    }
+
+    // Update falling stars & check catch / miss
+    const catchTop = basket.y - basket.h * 0.56;
+    const catchBottom = basket.y + basket.h * 0.25;
+    const catchHalfW = basket.w * 0.54;
+
+    for (let i = stars.length - 1; i >= 0; i--) {
+      const s = stars[i];
+      s.trail.push({ x: s.x, y: s.y });
+      if (s.trail.length > 7) s.trail.shift();
+
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.rot += s.vRot * dt;
+
+      // Soft bounce off side walls
+      if (s.x < s.r + 10) {
+        s.x = s.r + 10;
+        s.vx = Math.abs(s.vx);
+      } else if (s.x > W - s.r - 10) {
+        s.x = W - s.r - 10;
+        s.vx = -Math.abs(s.vx);
+      }
+
+      // Check catch
+      const insideX = Math.abs(s.x - basket.x) <= catchHalfW + s.r * 0.42;
+      const insideY = s.y + s.r * 0.6 >= catchTop && s.y - s.r * 0.4 <= catchBottom;
+      if (insideX && insideY) {
+        combo++;
+        if (combo > maxCombo) maxCombo = combo;
+        const gained = s.points;
+        score += gained;
+        if (score > best) {
+          best = score;
+          isNewBest = true;
+          saveBest(best);
+        }
+        basket.squash = 0.85;
+        basket.glow = 1.0;
+        const c = starColors(s.kind);
+        addBurst(s.x, basket.y - 16, c.mid, s.kind === 'super' ? 18 : 12, s.kind === 'super' ? 1.25 : 1);
+        addPopup(
+          s.x,
+          basket.y - 42,
+          `+${gained}`,
+          s.kind === 'super' ? '#ff8ad8' : s.kind === 'swift' ? '#7ef3ff' : '#ffe875',
+          s.kind === 'super' ? 1.28 : 1.05
+        );
+        sfxCatch(s.kind, combo);
+        stars.splice(i, 1);
+        continue;
+      }
+
+      // Check miss
+      if (s.y - s.r > H + 10) {
+        stars.splice(i, 1);
+        misses++;
+        combo = 0;
+        shakeTime = 0.28;
+        shakeMag = 9;
+        missFlash = 0.48;
+        addPopup(Math.max(46, Math.min(W - 46, s.x)), H - 64, 'MISS!', '#ff6b81', 1.1);
+        sfxMiss();
+        if (misses >= MAX_MISSES) {
+          state = 'over';
+          gameOverLock = 0.55;
+          sfxGameOver();
+          break;
+        }
+      }
+    }
+  }
+
+  function updateEffects(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 320 * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = popups.length - 1; i >= 0; i--) {
+      const p = popups[i];
+      p.life -= dt;
+      p.y += p.vy * dt;
+      p.vy *= Math.exp(-3.5 * dt);
+      if (p.life <= 0) popups.splice(i, 1);
+    }
+    if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - dt);
+    if (missFlash > 0) missFlash = Math.max(0, missFlash - dt * 1.4);
+    if (gameOverLock > 0) gameOverLock = Math.max(0, gameOverLock - dt);
+  }
+
+  // Main animation loop
+  let lastTs = 0;
+  function frame(ts) {
+    if (!lastTs) lastTs = ts;
+    const dt = Math.min((ts - lastTs) / 1000, 0.05);
+    lastTs = ts;
+    time += dt;
+
+    if (state === 'play') {
+      updatePlay(dt);
+    }
+    updateEffects(dt);
+
+    ctx.save();
+    if (shakeTime > 0) {
+      const sx = (Math.random() - 0.5) * 2 * shakeMag * (shakeTime / 0.28);
+      const sy = (Math.random() - 0.5) * 2 * shakeMag * (shakeTime / 0.28);
+      ctx.translate(sx, sy);
+    }
+
+    drawBackground(dt);
+
+    if (state === 'start') {
+      drawStartScreen();
+    } else {
+      for (let i = 0; i < stars.length; i++) {
+        drawFallingStar(stars[i]);
+      }
+      drawBasket();
+      drawParticles();
+      drawPopups();
+      drawHUD();
+      if (missFlash > 0.01) {
+        ctx.fillStyle = `rgba(255, 64, 96, ${missFlash * 0.45})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+      if (state === 'over') {
+        drawGameOverScreen();
+      }
+    }
+
+    ctx.restore();
+    requestAnimationFrame(frame);
+  }
+
+  // Draw initial opaque frame immediately & begin loop
+  drawBackground(0);
+  drawStartScreen();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

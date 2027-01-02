@@ -14,6 +14,7 @@ Quick-play browser games for a spare minute. A new game arrives every week. Play
 
 | Game | Date added |
 | --- | --- |
+| [Catch the Star](https://gituserc1140.github.io/StudioRApps-Games/games/catch-the-star/) | 2027-01-02 |
 | [Tap the Dot](https://gituserc1140.github.io/StudioRApps-Games/games/tap-the-dot/) | 2026-12-30 |
 | [Stack Drop](https://gituserc1140.github.io/StudioRApps-Games/games/stack-drop/) | 2026-12-30 |
 | [Lane Hopper](https://gituserc1140.github.io/StudioRApps-Games/games/lane-hopper/) | 2026-12-30 |
